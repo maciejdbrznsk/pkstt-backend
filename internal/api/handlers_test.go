@@ -1,7 +1,10 @@
 package api
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -242,5 +245,49 @@ func TestParseCanonicalIDHandlesEncodedColon(t *testing.T) {
 		if f != tc.wantF || id != tc.wantID || ok != tc.wantOK {
 			t.Fatalf("parseCanonicalID(%q) = (%q,%q,%v), want (%q,%q,%v)", tc.in, f, id, ok, tc.wantF, tc.wantID, tc.wantOK)
 		}
+	}
+}
+
+func TestComputeStaticVersionKeyAndETagMatching(t *testing.T) {
+	ts := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	k1 := computeStaticVersionKey([]staticVersionPart{
+		{Feed: "ztm", FeedVersion: "v2", UpdatedAt: &ts, StartDate: "2026-12-01", EndDate: "2026-12-31"},
+		{Feed: "pks", FeedVersion: "p1", UpdatedAt: &ts, StartDate: "2026-12-01", EndDate: "2026-12-31"},
+	})
+	k2 := computeStaticVersionKey([]staticVersionPart{
+		{Feed: "pks", FeedVersion: "p1", UpdatedAt: &ts, StartDate: "2026-12-01", EndDate: "2026-12-31"},
+		{Feed: "ztm", FeedVersion: "v2", UpdatedAt: &ts, StartDate: "2026-12-01", EndDate: "2026-12-31"},
+	})
+	if k1 == "" || k1 != k2 {
+		t.Fatalf("expected deterministic sorted key, got k1=%q k2=%q", k1, k2)
+	}
+
+	if !etagMatches(`"abc123"`, `"abc123"`) || !etagMatches(`W/"abc123", "other"`, `"abc123"`) || !etagMatches("*", `"abc123"`) {
+		t.Fatal("expected ETag matching to accept exact, weak, list, and wildcard ETags")
+	}
+	if etagMatches(`"different"`, `"abc123"`) {
+		t.Fatal("expected mismatched ETag to return false")
+	}
+
+	// Verify gzip payload decompression round-trip helper shape
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	if err := json.NewEncoder(gw).Encode(offlineBundlePayload{Version: k1, Feeds: []string{"ztm", "pks"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	gr, err := gzip.NewReader(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gr.Close()
+	var decoded offlineBundlePayload
+	if err := json.NewDecoder(gr).Decode(&decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Version != k1 {
+		t.Fatalf("expected decoded version %q, got %q", k1, decoded.Version)
 	}
 }

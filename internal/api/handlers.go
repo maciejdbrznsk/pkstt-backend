@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -31,6 +32,10 @@ type Handler struct {
 	loc     *time.Location
 	log     *slog.Logger
 	cfg     config.Config
+
+	bundleBuildMu sync.Mutex
+	bundleMu      sync.RWMutex
+	bundleCache   *cachedOfflineBundle
 }
 
 type sampleDirectionDTO struct {
@@ -163,6 +168,7 @@ func (h *Handler) Meta(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var staticFeeds []staticFeedMeta
+	var verParts []staticVersionPart
 	for rows.Next() {
 		var m staticFeedMeta
 		var startD, endD *time.Time
@@ -173,14 +179,24 @@ func (h *Handler) Meta(w http.ResponseWriter, r *http.Request) {
 			h.internalErr(w, "scan feed_state", err)
 			return
 		}
+		var startStr, endStr string
 		if startD != nil {
 			s := startD.Format("2006-01-02")
 			m.StartDate = &s
+			startStr = s
 		}
 		if endD != nil {
 			s := endD.Format("2006-01-02")
 			m.EndDate = &s
+			endStr = s
 		}
+		verParts = append(verParts, staticVersionPart{
+			Feed:        m.Feed,
+			FeedVersion: m.FeedVersion,
+			UpdatedAt:   m.LastUpdatedAt,
+			StartDate:   startStr,
+			EndDate:     endStr,
+		})
 		staticFeeds = append(staticFeeds, m)
 	}
 	if err := rows.Err(); err != nil {
@@ -191,6 +207,7 @@ func (h *Handler) Meta(w http.ResponseWriter, r *http.Request) {
 	setCacheControl(w, 5)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"timezone":       h.cfg.Timezone,
+		"static_version": computeStaticVersionKey(verParts),
 		"static_feeds":   staticFeeds,
 		"realtime_feeds": h.rtStore.Status(time.Now().UTC()),
 	})
@@ -893,7 +910,11 @@ func (h *Handler) queryDepartures(
 			continue
 		}
 		scheduled := origin.Add(time.Duration(depSecs) * time.Second)
-		est := h.rtStore.EstimateDeparture(feed, rawTripID, stopSeq, rawStopID, scheduled, nowUTC)
+		est := gtfsrt.DepartureEstimate{EstimatedTime: scheduled}
+		// Apply live GTFS-RT only for departures near real current time (never attach today's GPS/delay to planned future/past dates).
+		if math.Abs(scheduled.Sub(nowUTC).Hours()) <= 4 {
+			est = h.rtStore.EstimateDeparture(feed, rawTripID, stopSeq, rawStopID, scheduled, nowUTC)
+		}
 		if est.Skipped {
 			continue
 		}
@@ -1797,11 +1818,22 @@ func (h *Handler) GetTrip(w http.ResponseWriter, r *http.Request) {
 		Skipped                bool      `json:"skipped"`
 	}
 
+	todaySvcDate := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, h.loc)
+	if now.Hour() < 6 && maxDepSecs >= 24*3600 {
+		todaySvcDate = todaySvcDate.AddDate(0, 0, -1)
+	}
+	isCurrentServiceDay := serviceDate.Year() == todaySvcDate.Year() &&
+		serviceDate.Month() == todaySvcDate.Month() &&
+		serviceDate.Day() == todaySvcDate.Day()
+
 	stops := make([]tripStopDTO, 0, len(rawStops))
 	for _, rs := range rawStops {
 		schedArr := origin.Add(time.Duration(rs.arrSecs) * time.Second)
 		schedDep := origin.Add(time.Duration(rs.depSecs) * time.Second)
-		est := h.rtStore.EstimateDeparture(feed, rawID, rs.stopSeq, rs.rawSID, schedDep, nowUTC)
+		est := gtfsrt.DepartureEstimate{EstimatedTime: schedDep}
+		if isCurrentServiceDay {
+			est = h.rtStore.EstimateDeparture(feed, rawID, rs.stopSeq, rs.rawSID, schedDep, nowUTC)
+		}
 		delayOffset := est.EstimatedTime.Sub(schedDep)
 
 		stops = append(stops, tripStopDTO{
@@ -1828,7 +1860,10 @@ func (h *Handler) GetTrip(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	activeVehicle := h.rtStore.VehicleByTrip(feed, rawID, nowUTC)
+	var activeVehicle *gtfsrt.Vehicle
+	if isCurrentServiceDay {
+		activeVehicle = h.rtStore.VehicleByTrip(feed, rawID, nowUTC)
+	}
 
 	resp := map[string]any{
 		"trip": map[string]any{

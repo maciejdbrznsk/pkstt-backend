@@ -23,7 +23,8 @@ Backend API w Go agregujący rozkłady jazdy **ZTM / MPK Rzeszów** oraz **PKS R
 | Metoda i ścieżka | Opis |
 |---|---|
 | `GET /healthz` | Stan API, połączenia z PostgreSQL oraz feedów live |
-| `GET /v1/meta` | Wersje i daty aktualizacji feedów statycznych (`static_feeds`) oraz status feedów live (`realtime_feeds`) |
+| `GET /v1/meta` | Wersje i daty aktualizacji feedów statycznych (`static_feeds`, `static_version`) oraz status feedów live (`realtime_feeds`) |
+| `GET /v1/offline-bundle` | Pełna skompresowana paczka podstawowego rozkładu jazdy do pracy offline (`?format=gz`, `If-None-Match` / `ETag`) |
 | `GET /v1/stop-groups` | Lista lub wyszukiwanie grup przystankowych (`?q=`, `?lat=&lon=&radius=`, `?operator=ztm\|pks&limit=`) |
 | `GET /v1/stop-groups/{groupID}` | Szczegóły grupy, lista słupków/wariantów z przykładowymi liniami i kierunkami |
 | `GET /v1/stop-groups/{groupID}/departures` | Tablica najbliższych odjazdów ZTM + PKS z danymi live (`?window=`, `?limit=`, `?operator=`, `?route=`, `?stop_ids=`, `?at=`) |

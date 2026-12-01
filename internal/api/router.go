@@ -36,6 +36,7 @@ func NewRouter(cfg config.Config, pool *pgxpool.Pool, rtStore *gtfsrt.Store, lim
 		v1.Use(limiter.Middleware)
 
 		v1.Get("/meta", h.Meta)
+		v1.Get("/offline-bundle", h.GetOfflineBundle)
 		v1.Get("/stop-groups", h.ListStopGroups)
 		v1.Get("/stop-groups/{groupID}", h.GetStopGroup)
 		v1.Get("/stop-groups/{groupID}/departures", h.GetStopGroupDepartures)
